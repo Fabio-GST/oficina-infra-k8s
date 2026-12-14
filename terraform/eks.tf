@@ -64,6 +64,27 @@ resource "aws_eks_addon" "basicos" {
   depends_on = [aws_eks_node_group.principal]
 }
 
+# Os pods usam o papel do nó (LabRole) para falar com SQS, SNS e DynamoDB: o
+# IMDSv2 precisa aceitar 2 saltos (nó → container), senão o SDK não acha
+# credenciais. O tamanho do disco passa para o launch template.
+resource "aws_launch_template" "nos" {
+  name_prefix = "oficina-nos-"
+
+  metadata_options {
+    http_endpoint               = "enabled"
+    http_tokens                 = "required"
+    http_put_response_hop_limit = 2
+  }
+
+  block_device_mappings {
+    device_name = "/dev/xvda"
+    ebs {
+      volume_size = 20
+      volume_type = "gp3"
+    }
+  }
+}
+
 resource "aws_eks_node_group" "principal" {
   cluster_name    = aws_eks_cluster.oficina.name
   node_group_name = "principal"
@@ -73,7 +94,11 @@ resource "aws_eks_node_group" "principal" {
   ami_type       = "AL2023_x86_64_STANDARD"
   instance_types = [var.tipo_instancia]
   capacity_type  = "ON_DEMAND"
-  disk_size      = 20
+
+  launch_template {
+    id      = aws_launch_template.nos.id
+    version = aws_launch_template.nos.latest_version
+  }
 
   scaling_config {
     min_size     = var.nos_minimo
