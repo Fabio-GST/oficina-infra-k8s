@@ -29,9 +29,9 @@ variable "cidr_vpc" {
 }
 
 variable "tipo_instancia" {
-  description = "Tipo de instância dos nós. t3.small é o mínimo razoável para a API + agentes de observabilidade."
+  description = "Tipo de instância dos nós. t3.medium (4 GiB, até 17 pods) comporta os três microsserviços em dois ambientes, o Traefik e os agentes de observabilidade; t3.small limita a 11 pods por nó."
   type        = string
-  default     = "t3.small"
+  default     = "t3.medium"
 }
 
 variable "nos_minimo" {
@@ -65,7 +65,7 @@ variable "habilitar_cluster_autoscaler" {
 }
 
 variable "habilitar_gateway" {
-  description = "Cria o API Gateway por ambiente. Requer que a aplicação (repo oficina-api) já tenha criado o NLB via Service type=LoadBalancer; deixe false no primeiro apply."
+  description = "Cria o API Gateway por ambiente. Requer que o NLB do Traefik (habilitar_ingress) já exista; deixe false no primeiro apply."
   type        = bool
   default     = false
 }
@@ -76,10 +76,16 @@ variable "namespace_prefixo" {
   default     = "oficina"
 }
 
-variable "nome_service_api" {
-  description = "Nome do Service Kubernetes da API (usado para localizar o NLB criado pelo cloud-controller via tag kubernetes.io/service-name)."
+variable "habilitar_ingress" {
+  description = "Instala um Traefik por ambiente, exposto por um NLB interno, como entrada única dos microsserviços."
+  type        = bool
+  default     = true
+}
+
+variable "nome_service_entrada" {
+  description = "Nome do release Helm e do Service do Traefik em cada namespace (usado para localizar o NLB criado pelo cloud-controller via tag kubernetes.io/service-name)."
   type        = string
-  default     = "oficina-api"
+  default     = "traefik"
 }
 
 variable "habilitar_new_relic" {

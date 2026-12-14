@@ -28,11 +28,12 @@ resource "kubernetes_resource_quota_v1" "ambiente" {
 
   spec {
     hard = {
+      # Três microsserviços com HPA (até 3 réplicas cada), Job de migração e Traefik.
       "requests.cpu"    = "2"
       "requests.memory" = "3Gi"
-      "limits.cpu"      = "4"
-      "limits.memory"   = "6Gi"
-      "pods"            = "20"
+      "limits.cpu"      = "6"
+      "limits.memory"   = "7Gi"
+      "pods"            = "24"
     }
   }
 }

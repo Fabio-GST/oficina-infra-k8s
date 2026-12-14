@@ -35,3 +35,8 @@ output "gateway_urls" {
 output "comando_kubeconfig" {
   value = "aws eks update-kubeconfig --region ${var.regiao} --name ${local.eks.cluster_name}"
 }
+
+output "topicos_eventos" {
+  description = "ARN do tópico SNS de comandos e eventos por ambiente."
+  value       = { for amb in var.ambientes : amb => aws_sns_topic.eventos[amb].arn }
+}

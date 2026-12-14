@@ -11,6 +11,8 @@ Repositório **2 de 4** do Tech Challenge FIAP SOAT (Fase 3). Provisiona, na **A
 | [oficina-infra-db](https://github.com/Fabio-GST/oficina-infra-db) | Banco gerenciado (RDS MySQL) e modelo de dados |
 | [oficina-api](https://github.com/Fabio-GST/oficina-api) | Aplicação principal (AdonisJS) executando no EKS — [Swagger/OpenAPI](https://github.com/Fabio-GST/oficina-api/blob/main/docs/openapi.json) |
 
+🎬 **Vídeo de demonstração da Fase 3** (até 15 min): [assistir](https://drive.google.com/file/d/1RDWC32xFUaCeHpzbTpB_Rg1yz7Fi58Ie/view?usp=sharing) — roteiro e capturas no repositório [oficina-api](https://github.com/Fabio-GST/oficina-api/blob/main/docs/roteiro-video-fase-3.md).
+
 ## Arquitetura deste repositório
 
 ```mermaid
@@ -27,10 +29,10 @@ flowchart LR
 
     subgraph VPC["VPC 10.20.0.0/16 (sem NAT Gateway)"]
       subgraph PUB["Subnets públicas (2 AZs)"]
-        NG["EKS node group<br/>t3.small · min 2 · max 4<br/>role: LabRole"]
+        NG["EKS node group<br/>t3.medium · min 2 · max 4<br/>role: LabRole"]
       end
       subgraph PRIV["Subnets privadas (2 AZs)"]
-        NLB["NLB interno<br/>(Service type=LoadBalancer da API)"]
+        NLB["NLB interno (1 por ambiente)<br/>Traefik → Ingress dos microsserviços"]
         VL["VPC Link"]
         RDS[("RDS MySQL<br/>repo oficina-infra-db")]
       end
@@ -38,6 +40,7 @@ flowchart LR
 
     CP["EKS control plane<br/>oficina · k8s 1.35"]
     SSM[("SSM Parameter Store<br/>/oficina/*")]
+    SNS[["SNS oficina-eventos-&lt;amb&gt;<br/>comandos e eventos da Saga"]]
     LAMBDA["Lambda auth<br/>repo oficina-auth-lambda"]
   end
 
@@ -48,6 +51,7 @@ flowchart LR
   GWH & GWP -- "POST /auth/cpf" --> LAMBDA
   CP -. gerencia .-> NG
   NG --> RDS
+  NG -- "publica / filas SQS dos serviços assinam" --> SNS
   LAMBDA --> RDS
   AWS -. publica ids .-> SSM
   NG -. nri-bundle .-> NR
@@ -58,6 +62,7 @@ Dentro do cluster, este repositório cria:
 | Recurso | Para quê |
 | --- | --- |
 | Namespaces `oficina-hml` e `oficina-prod` + `ResourceQuota` | Um cluster, dois ambientes isolados (economia de crédito) |
+| `traefik` (Helm, um por namespace) | **Entrada única dos microsserviços**: um NLB interno por ambiente; cada serviço declara um `Ingress` no seu namespace |
 | `metrics-server` (Helm) | Métricas de CPU/memória para o **HPA** da aplicação |
 | `nri-bundle` (Helm, opcional) | **New Relic**: infra agent + kube-state-metrics, eventos do cluster e coleta de logs (ver [Observabilidade](#observabilidade-new-relic)) |
 | `cluster-autoscaler` (Helm, opcional) | Escala o node group entre `nos_minimo` e `nos_maximo` |
@@ -77,10 +82,11 @@ Dentro do cluster, este repositório cria:
 | --- | --- |
 | Não cria roles/policies IAM nem OIDC provider | Cluster, node group e Lambda usam a **`LabRole`** existente (`create_iam_role = false`). Nada de IRSA: o Cluster Autoscaler usa as permissões da role dos nós. |
 | Credenciais temporárias, expiram a cada sessão | Pipelines usam `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN` como secrets; o script [`scripts/atualizar-credenciais-aws.sh`](./scripts/atualizar-credenciais-aws.sh) os renova nos 4 repos. O secret `NEW_RELIC_LICENSE_KEY` (opcional, environments `hml`/`prod`) é fixo. |
-| Crédito limitado (~US$ 50–100) | Sem NAT Gateway (nós em subnets públicas), 2 × `t3.small`, 1 cluster com 2 namespaces, sem KMS/log group do control plane. **Destrua ao fim da sessão.** |
+| Crédito limitado (~US$ 50–100) | Sem NAT Gateway (nós em subnets públicas), 2 × `t3.medium`, 1 cluster com 2 namespaces, 1 NLB por ambiente em vez de um por microsserviço, sem KMS/log group do control plane. **Destrua ao fim da sessão.** |
 | Região | `us-east-1` fixa. |
 
-Custo aproximado com tudo de pé: EKS US$ 0,10/h + 2 nós US$ 0,04/h + NLB US$ 0,02/h ≈ **US$ 0,17/h**.
+Custo aproximado com tudo de pé: EKS US$ 0,10/h + 2 nós `t3.medium` US$ 0,08/h + 2 NLBs US$ 0,05/h ≈ **US$ 0,23/h**
+(SNS tem custo desprezível no volume do projeto).
 
 ## Como executar
 
@@ -130,12 +136,17 @@ kubectl get ns oficina-hml oficina-prod
 
 ### 4. Habilitar o API Gateway
 
-O gateway aponta para o NLB que o `Service` da API cria. Portanto, a ordem é:
+O gateway aponta para o NLB interno que o Traefik de cada ambiente cria. O NLB só existe depois
+que o Helm release é aplicado, e o Terraform precisa localizá-lo já no `plan`. Portanto:
 
-1. `terraform apply` aqui com `habilitar_gateway = false` (padrão);
-2. deploy da aplicação pelo repo **oficina-api** (cria o NLB em cada namespace);
-3. aqui, `terraform apply -var habilitar_gateway=true` — ou setar a variável
-   `HABILITAR_GATEWAY=true` no repositório para o CD fazer isso.
+1. `terraform apply` aqui com `habilitar_gateway = false` (padrão) — cria cluster, namespaces,
+   Traefik (com o NLB) e o tópico SNS;
+2. aguardar o NLB ficar `active` (1 a 3 minutos);
+3. `terraform apply -var habilitar_gateway=true` — ou setar a variável `HABILITAR_GATEWAY=true`
+   no repositório para o CD fazer isso.
+
+O deploy dos microsserviços pode ocorrer antes ou depois do passo 3: sem `Ingress` declarado, o
+gateway responde 404.
 
 A URL de cada ambiente sai em `terraform output gateway_urls` e em
 `/oficina/<amb>/gateway/url` no SSM.
@@ -181,7 +192,7 @@ kubectl -n newrelic get pods
 Os dashboards (JSON importável), as consultas NRQL e as condições de alerta estão em
 [`docs/observabilidade/`](https://github.com/Fabio-GST/oficina-api/tree/main/docs/observabilidade)
 do `oficina-api`. Custo nos nós: ~250 Mi de memória por nó (agent + Fluent Bit) — já previsto no
-`t3.small`.
+`t3.medium`.
 
 ## Deploy automático (CI/CD)
 
@@ -201,9 +212,10 @@ sem commit direto, merge apenas por pull request.
 | Parâmetro | Consumido por |
 | --- | --- |
 | `/oficina/vpc/id`, `/oficina/vpc/subnets-privadas`, `/oficina/vpc/subnets-publicas`, `/oficina/vpc/cidr` | oficina-infra-db, oficina-auth-lambda |
-| `/oficina/eks/nome`, `/oficina/eks/sg-nos` | oficina-api (kubeconfig), oficina-infra-db (libera 3306 para os nós) |
-| `/oficina/<amb>/namespace` | oficina-api |
-| `/oficina/<amb>/gateway/id`, `/oficina/<amb>/gateway/url` | oficina-auth-lambda (adiciona a rota `/auth/cpf`), oficina-api (smoke test) |
+| `/oficina/eks/nome`, `/oficina/eks/sg-nos` | microsserviços (kubeconfig), repositórios de banco (liberam a porta para os nós) |
+| `/oficina/<amb>/namespace` | microsserviços |
+| `/oficina/<amb>/gateway/id`, `/oficina/<amb>/gateway/url` | oficina-auth-lambda (adiciona a rota `/auth/cpf`), microsserviços (smoke test) |
+| `/oficina/<amb>/eventos/topico-arn` | microsserviços (publicação e assinatura da fila SQS de cada um) |
 | `/oficina/iam/lab-role-arn` | oficina-auth-lambda |
 
 ## Decisões registradas
@@ -211,6 +223,11 @@ sem commit direto, merge apenas por pull request.
 - Um cluster com namespaces por ambiente, sem NAT Gateway e sem IRSA — consequências diretas
   do crédito e das restrições de IAM do Learner Lab (RFC "escolha da nuvem" no repo
   oficina-api).
-- API Gateway HTTP API com VPC Link em vez de Ingress/ALB: o AWS Load Balancer Controller
-  exige IRSA; o NLB nativo do `Service` dispensa controladores extras.
+- API Gateway HTTP API com VPC Link em vez de ALB: o AWS Load Balancer Controller exige IRSA; o
+  NLB nativo do `Service` dispensa controladores da AWS.
+- Fase 4: um Traefik por namespace atrás desse NLB, para três microsserviços compartilharem um
+  único balanceador por ambiente. Traefik com RBAC restrito ao namespace e apenas o provider de
+  `Ingress`; por isso os `Ingress` dos serviços **não** definem `spec.ingressClassName`.
+- Fase 4: tópico SNS por ambiente como barramento de comandos e eventos da Saga (ADR 0009 no
+  repo oficina-api). Filas, DLQs e assinaturas pertencem a cada microsserviço.
 - HPA (na aplicação) + Cluster Autoscaler (aqui) cobrem escalabilidade de pods e de nós.

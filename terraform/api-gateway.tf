@@ -1,27 +1,27 @@
 # ---------------------------------------------------------------------------
 # API Gateway (HTTP API) por ambiente — ponto único de entrada.
 #
-# Fluxo: cliente → API Gateway → VPC Link → NLB interno (criado pelo Service
-# type=LoadBalancer da API no repo oficina-api) → pods da API.
+# Fluxo: cliente → API Gateway → VPC Link → NLB interno do Traefik do ambiente
+# (ingress.tf) → Ingress de cada microsserviço → pods.
 #
 # A rota POST /auth/cpf é adicionada pelo repo oficina-auth-lambda no mesmo
 # gateway (id publicado no SSM). Só é criado com habilitar_gateway = true,
 # porque depende do NLB já existir.
 # ---------------------------------------------------------------------------
-# Localiza o NLB que o cloud-controller criou para o Service da API.
+# Localiza o NLB que o cloud-controller criou para o Service do Traefik.
 data "aws_lbs" "api" {
   for_each = var.habilitar_gateway ? toset(var.ambientes) : toset([])
 
   tags = {
-    "kubernetes.io/service-name" = "${local.namespaces[each.key]}/${var.nome_service_api}"
+    "kubernetes.io/service-name" = "${local.namespaces[each.key]}/${var.nome_service_entrada}"
   }
 }
 
 locals {
-  # Só ganha gateway o ambiente cuja API já publicou o NLB (ex.: hml antes de prod).
+  # Só ganha gateway o ambiente cujo NLB de entrada já existe.
   ambientes_gateway = toset([
     for amb in var.ambientes : amb
-    if var.habilitar_gateway && length(data.aws_lbs.api[amb].arns) > 0
+    if var.habilitar_gateway && length(try(data.aws_lbs.api[amb].arns, [])) > 0
   ])
 }
 
@@ -40,7 +40,7 @@ resource "aws_security_group" "vpc_link" {
   for_each = local.ambientes_gateway
 
   name        = "${var.nome_cluster}-${each.key}-vpc-link"
-  description = "Saida do VPC Link do API Gateway para o NLB da API"
+  description = "Saida do VPC Link do API Gateway para o NLB de entrada"
   vpc_id      = module.vpc.vpc_id
 
   egress {
@@ -64,12 +64,12 @@ resource "aws_apigatewayv2_api" "api" {
 
   name          = "${var.nome_cluster}-${each.key}"
   protocol_type = "HTTP"
-  description   = "Entrada unica da oficina (${each.key}): API no EKS + autenticacao por CPF na Lambda"
+  description   = "Entrada unica da oficina (${each.key}): microsservicos no EKS + autenticacao por CPF na Lambda"
 
   cors_configuration {
     allow_origins = ["*"]
     allow_methods = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
-    allow_headers = ["authorization", "content-type", "x-request-id", "x-webhook-token"]
+    allow_headers = ["authorization", "content-type", "x-request-id", "x-webhook-token", "traceparent"]
   }
 }
 
